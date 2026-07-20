@@ -1,0 +1,30 @@
+name: flock-aseprite
+version: 0.1.0
+
+authors:
+  - Raj Deenoo
+
+description: |
+  Load Aseprite assets into the Flock ECS engine. Parses native .aseprite/.ase files
+  (binary: layers, cels with zlib-compressed or raw pixels, RGBA/grayscale/indexed color,
+  linked cels, tags, slices, palette) by compositing every frame on the CPU, and the
+  Aseprite JSON+PNG spritesheet export (frames, frameTags, slices, durations). Both feed a
+  small animation layer: an AsepriteAnimation component + a system that plays tags (forward /
+  reverse / ping-pong) by driving a Sprite's atlas UVs. The parser is pure Crystal and runs
+  headless.
+
+crystal: ">= 1.16.0"
+
+license: MIT
+
+# Flock is the neighboring shard. The renderer (src/flock/aseprite/render.cr) and the entry
+# point pull it in by relative path (../flock), so `shards install` is not needed to build the
+# examples/specs — matching Flock's convention for sibling shards. The path dependency below is
+# here for tooling that expects it.
+dependencies:
+  flock:
+    path: ../flock
+
+targets:
+  show_ase:
+    main: examples/show_ase.cr
