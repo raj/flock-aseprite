@@ -1,0 +1,67 @@
+# flock-aseprite
+
+Load [Aseprite](https://www.aseprite.org/) pixel-art assets into the
+[Flock](../flock) ECS engine — both the **native `.aseprite`/`.ase`** binary and the
+**JSON + PNG sprite-sheet export**.
+
+## What it does
+
+- **Native `.aseprite` parser** (pure Crystal): reads the binary format and composites every
+  frame on the CPU — layers, raw and zlib-compressed cels, RGBA / grayscale / indexed color,
+  linked cels, per-layer and per-cel opacity (Normal blend, src-over), the palette, animation
+  **tags** (loop direction + repeat) and **slices** (pivot + 9-slice). Frames are packed into a
+  single strip atlas.
+- **JSON export parser** (pure Crystal): reads `File ▸ Export Sprite Sheet ▸ JSON Data` (Array or
+  Hash layout) — frame regions, durations, `frameTags`, slices — pointing at the exported PNG.
+- **Animation layer** (Flock): an `AsepriteAnimation` component + `AsepritePlugin` play tags each
+  frame (forward / reverse / ping-pong, finite `repeat`) by driving a `Sprite`'s atlas UVs.
+
+The parsers are headless (no GPU); only the render layer pulls in Flock's GPU stack.
+
+## Usage
+
+```crystal
+require "flock-aseprite"
+
+app.add_plugin(Flock::Aseprite::AsepritePlugin.new) # advances animations each frame
+
+app.add_startup do |world, _cmd|
+  gpu = world.resource(Flock::GpuContext)
+
+  clip = Flock::Aseprite.load(gpu, "assets/hero.aseprite")     # native binary
+  # clip = Flock::Aseprite.load_sheet(gpu, "assets/hero.json") # or the JSON+PNG export
+
+  Flock::Aseprite.spawn(clip, world, Flock::Vec2.new(0, 0), tag: "walk", scale: 4.0)
+end
+```
+
+Switch tags at runtime:
+
+```crystal
+world.query(Flock::Aseprite::AsepriteAnimation) do |_e, anim|
+  anim.value = anim.value.with_tag("jump")
+end
+```
+
+Read Aseprite data headless (tooling, tests) — no GPU:
+
+```crystal
+require "flock/aseprite/ase"   # or "flock/aseprite/sheet"
+doc = Flock::Aseprite.parse_file("hero.aseprite")
+doc.frame_count            # => 8
+doc.tag("walk")            # => Tag(from: 0, to: 3, direction: Forward, ...)
+doc.slice("hitbox").keys   # => [SliceKey(x,y,w,h, pivot, 9-slice center), ...]
+doc.atlas_pixels           # RGBA8 strip of every composited frame
+```
+
+## Limitations
+
+- Blend modes other than **Normal** are treated as Normal (covers most pixel art).
+- **Group-layer visibility** is not propagated to children (individual layer visibility is honored).
+- **Tilemap layers** (cel type 3) are skipped.
+
+## Requirements
+
+Flock and its native stack (wgpu-cr, sdl3-cr) as sibling shards; `SDL3_image` for the JSON
+export's PNG. `shards install` is not needed to build the examples — the neighboring `../flock`
+is required by relative path. Run the demo: `crystal run examples/show_ase.cr`.
