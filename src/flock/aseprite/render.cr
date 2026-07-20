@@ -1,25 +1,30 @@
 require "./ase"
 require "./sheet"
+require "./anim"
 require "../../../../flock/src/flock/gpu"
 
 module Flock
   module Aseprite
-    # A loaded, ready-to-play Aseprite asset: the atlas texture plus the frame regions and tags.
-    # Build one with `Aseprite.load` (native .aseprite) or `Aseprite.load_sheet` (JSON+PNG), share
-    # it across as many entities as you like, and `release` it when done.
+    # A loaded, ready-to-play Aseprite asset: the atlas texture plus the frame regions, per-frame
+    # durations and tags. Build one with `Aseprite.load` (native .aseprite) or `Aseprite.load_sheet`
+    # (JSON+PNG), share it across as many entities as you like, and `release` it when done.
     class AsepriteClip
       getter texture : Texture
       getter width : Int32
       getter height : Int32
       getter frames : Array(Frame)
+      getter durations : Array(Int32)
       getter tags : Hash(String, Tag)
 
       def initialize(@texture : Texture, doc : Document)
         @width = doc.width
         @height = doc.height
         @frames = doc.frames
-        @atlas_w = doc.atlas_width.to_f32
-        @atlas_h = doc.atlas_height.to_f32
+        @durations = doc.frames.map(&.duration_ms)
+        # Fall back to the texture's real size when the source lacks it (e.g. a JSON export with
+        # no meta.size) so `uv` never divides by zero and emits NaN.
+        @atlas_w = (doc.atlas_width > 0 ? doc.atlas_width : @texture.width.to_i).to_f32
+        @atlas_h = (doc.atlas_height > 0 ? doc.atlas_height : @texture.height.to_i).to_f32
         @tags = {} of String => Tag
         doc.tags.each { |t| @tags[t.name] = t }
       end
@@ -43,34 +48,30 @@ module Flock
       end
     end
 
-    # Per-entity animation state: which clip, the active frame range (a tag or the whole clip),
-    # and playback cursor. Advanced each frame by `AsepritePlugin`, which drives the entity's
-    # Sprite UVs. Switch tags at runtime with `anim.value = anim.value.with_tag("jump")`.
+    # Per-entity animation: which clip + a playback Cursor. Advanced each frame by `AsepritePlugin`,
+    # which drives the entity's Sprite UVs. Switch tags at runtime with
+    # `anim.value = anim.value.with_tag("jump")`.
     struct AsepriteAnimation
       include Component
       property clip : AsepriteClip
-      property from : Int32
-      property to : Int32
-      property direction : LoopDir
-      property index : Int32
-      property timer : Float32  # ms accumulated on the current frame
-      property speed : Float32  # playback rate multiplier
-      property playing : Bool
-      property forward : Bool   # ping-pong: current sweep direction
-      property repeat : Int32   # 0 = loop forever
-      property loops : Int32    # completed loops (for `repeat`)
+      property cursor : Cursor
 
-      def initialize(@clip, @from, @to, @direction = LoopDir::Forward, @index = 0,
-                     @timer = 0.0f32, @speed = 1.0f32, @playing = true,
-                     @forward = true, @repeat = 0, @loops = 0)
+      def initialize(@clip, @cursor)
       end
 
-      # Returns a copy positioned on `name`'s range/direction (unchanged if the tag is unknown).
+      def playing? : Bool
+        @cursor.playing
+      end
+
+      def index : Int32
+        @cursor.index
+      end
+
+      # Returns a copy positioned at the start of `name`'s range (unchanged if the tag is unknown).
       def with_tag(name : String) : AsepriteAnimation
         a = self
         if t = @clip.tag(name)
-          a.from = t.from; a.to = t.to; a.direction = t.direction; a.repeat = t.repeat
-          a.index = t.from; a.timer = 0.0f32; a.forward = true; a.loops = 0; a.playing = true
+          a.cursor = Cursor.start(t.from, t.to, t.direction, t.repeat, a.cursor.speed)
         end
         a
       end
@@ -105,38 +106,14 @@ module Flock
       if tag && (t = clip.tag(tag))
         from = t.from; to = t.to; dir = t.direction; repeat = t.repeat
       end
-      uv_min, uv_size = clip.uv(from)
+      cursor = Cursor.start(from, to, dir, repeat, playing: playing)
+      uv_min, uv_size = clip.uv(cursor.index)
       e = world.spawn
       world.add(e, Transform2D.new(position: position, scale: Vec2.new(scale.to_f32, scale.to_f32)))
       world.add(e, Sprite.new(Vec2.new(clip.width.to_f32, clip.height.to_f32), Color::WHITE,
         texture: clip.texture, z: z.to_f32, uv_min: uv_min, uv_size: uv_size))
-      world.add(e, AsepriteAnimation.new(clip, from, to, dir, from, playing: playing, repeat: repeat))
+      world.add(e, AsepriteAnimation.new(clip, cursor))
       e
-    end
-
-    # Advances one frame within [from, to], honoring the loop direction and `repeat`.
-    protected def self.advance(a : AsepriteAnimation) : AsepriteAnimation
-      return a if a.from == a.to # single-frame animation
-      case a.direction
-      when .forward?
-        a.index >= a.to ? (a.index = a.from; a = on_loop(a)) : (a.index += 1)
-      when .reverse?
-        a.index <= a.from ? (a.index = a.to; a = on_loop(a)) : (a.index -= 1)
-      else # ping-pong (either start direction)
-        if a.forward
-          a.index >= a.to ? (a.forward = false; a.index -= 1) : (a.index += 1)
-        else
-          a.index <= a.from ? (a.forward = true; a.index += 1; a = on_loop(a)) : (a.index -= 1)
-        end
-      end
-      a
-    end
-
-    protected def self.on_loop(a : AsepriteAnimation) : AsepriteAnimation
-      return a if a.repeat == 0
-      a.loops += 1
-      a.playing = false if a.loops >= a.repeat
-      a
     end
 
     # Registers the per-frame animation system (Update): advances every AsepriteAnimation by the
@@ -147,15 +124,10 @@ module Flock
           dt = world.resource(Flock::Time).delta.to_f32 * 1000.0f32
           world.query(AsepriteAnimation, Sprite) do |_e, ap, sp|
             a = ap.value
-            next unless a.playing
-            a.timer += dt * a.speed
-            guard = 0
-            while a.playing && a.timer >= frame_ms(a) && (guard += 1) < 4096
-              a.timer -= frame_ms(a)
-              a = Aseprite.advance(a)
-            end
+            next unless a.cursor.playing
+            a.cursor = a.cursor.tick(dt, a.clip.durations)
             ap.value = a
-            uv_min, uv_size = a.clip.uv(a.index)
+            uv_min, uv_size = a.clip.uv(a.cursor.index)
             s = sp.value
             s.uv_min = uv_min
             s.uv_size = uv_size
@@ -163,11 +135,6 @@ module Flock
             sp.value = s
           end
         end
-      end
-
-      private def frame_ms(a : AsepriteAnimation) : Float32
-        d = a.clip.frames[a.index].duration_ms
-        d <= 0 ? 1.0f32 : d.to_f32
       end
     end
   end
