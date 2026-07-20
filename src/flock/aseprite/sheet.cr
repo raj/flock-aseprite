@@ -25,17 +25,23 @@ module Flock
       frames = [] of Frame
       canvas_w = 0
       canvas_h = 0
+      trimmed = false
       entries.each do |e|
         fr = e["frame"]
-        frames << Frame.new(fr["x"].as_i, fr["y"].as_i, fr["w"].as_i, fr["h"].as_i,
-          e["duration"]?.try(&.as_i) || 100)
-        if canvas_w == 0
-          if ss = e["sourceSize"]?
-            canvas_w = ss["w"].as_i; canvas_h = ss["h"].as_i
-          else
-            canvas_w = fr["w"].as_i; canvas_h = fr["h"].as_i
-          end
+        fw = fr["w"].as_i; fh = fr["h"].as_i
+        frames << Frame.new(fr["x"].as_i, fr["y"].as_i, fw, fh, e["duration"]?.try(&.as_i) || 100)
+        if ss = e["sourceSize"]?
+          canvas_w = ss["w"].as_i if canvas_w == 0
+          canvas_h = ss["h"].as_i if canvas_h == 0
+          trimmed = true if fw != ss["w"].as_i || fh != ss["h"].as_i
+        elsif canvas_w == 0
+          canvas_w = fw; canvas_h = fh
         end
+      end
+      # Trim packs each frame to its non-empty bounds, so the atlas rect no longer matches the
+      # canvas the sprite quad is sized to — the render layer doesn't reposition trimmed frames.
+      if trimmed
+        STDERR.puts "[flock-aseprite] sheet has trimmed frames; export with Trim disabled for correct placement"
       end
 
       meta = data["meta"]

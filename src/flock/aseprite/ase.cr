@@ -211,6 +211,7 @@ module Flock
         nchunks.times do
           chunk_start = r.pos
           csize = r.dword.to_i
+          raise "malformed Aseprite: chunk size #{csize} < 6" if csize < 6 # else pos would rewind
           ctype = r.word.to_i
           case ctype
           when 0x2004 then layers << read_layer(r, layer_opacity_valid)
@@ -234,11 +235,13 @@ module Flock
       atlas = Bytes.new(atlas_w * height * 4, 0_u8)
       frames = [] of Frame
       num_frames.times do |fi|
-        composite(atlas, atlas_w, fi, width, height, layers, cels, depth, palette, transparent, layer_opacity_valid)
+        composite(atlas, atlas_w, fi, width, height, layers, cels, depth, palette, transparent)
         frames << Frame.new(fi * width, 0, width, height, durations[fi])
       end
 
       Document.new(width, height, atlas_w, height, frames, tags, slices, atlas_pixels: atlas)
+    rescue ex : IndexError
+      raise "malformed or truncated Aseprite file"
     end
 
     private def self.read_layer(r : Reader, opacity_valid : Bool) : LayerInfo
@@ -355,7 +358,7 @@ module Flock
     private def self.composite(atlas : Bytes, atlas_w : Int32, fi : Int32, width : Int32, height : Int32,
                                layers : Array(LayerInfo), cels : Hash(Tuple(Int32, Int32), Cel),
                                depth : Int32, palette : Array(Tuple(UInt8, UInt8, UInt8, UInt8)),
-                               transparent : Int32, opacity_valid : Bool) : Nil
+                               transparent : Int32) : Nil
       base_x = fi * width
       layers.each_with_index do |layer, li|
         next unless layer.visible
@@ -369,7 +372,7 @@ module Flock
         raw = cel.raw
         next unless raw
         bpp = depth // 8
-        layer_a = (opacity_valid ? layer.opacity : 255).to_f32 / 255.0f32
+        layer_a = layer.opacity.to_f32 / 255.0f32 # already gated by the header flag in read_layer
         cel_a = cel.opacity.to_f32 / 255.0f32
 
         cel.h.times do |cy|

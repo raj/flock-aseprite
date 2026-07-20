@@ -59,6 +59,10 @@ doc.atlas_pixels           # RGBA8 strip of every composited frame
 - Blend modes other than **Normal** are treated as Normal (covers most pixel art).
 - **Group-layer visibility** is not propagated to children (individual layer visibility is honored).
 - **Tilemap layers** (cel type 3) are skipped.
+- Native parser reads the modern palette chunk (`0x2019`); very old `0x0004`/`0x0011` palettes are
+  not read (only affects **indexed** sprites from pre-2015 files).
+- JSON export: use **Trim disabled**. Trimmed frames pack to their non-empty bounds, which the
+  render layer does not reposition (it warns on load). The native `.aseprite` path is unaffected.
 
 ## Requirements
 
