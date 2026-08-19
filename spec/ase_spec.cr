@@ -12,7 +12,7 @@ describe Flock::Aseprite do
     doc.width.should eq(2)
     doc.height.should eq(2)
     doc.frame_count.should eq(1)
-    doc.atlas_width.should eq(2)  # 1 frame * 2px
+    doc.atlas_width.should eq(2) # 1 frame * 2px
     doc.atlas_height.should eq(2)
     doc.frames[0].duration_ms.should eq(100)
 
@@ -38,5 +38,30 @@ describe Flock::Aseprite do
     px = Bytes[200, 100, 50, 255]
     doc = Flock::Aseprite.parse(AseFixture.build(1, 1, px))
     doc.atlas_pixels.not_nil![0, 4].should eq(Bytes[200, 100, 50, 255])
+  end
+
+  it "clamps out-of-bounds tag ranges to the frame count" do
+    # The file has a single frame, but its tag claims 0..9 — the parser must clamp, not
+    # hand out a range that would index past the frame list at render time.
+    px = Bytes[255, 0, 0, 255]
+    doc = Flock::Aseprite.parse(AseFixture.build(1, 1, px, tag_from: 0, tag_to: 9))
+    t = doc.tag("walk").not_nil!
+    t.from.should eq(0)
+    t.to.should eq(0) # clamped from 9 down to frame_count - 1
+  end
+
+  it "raises a clean malformed error on an invalid tag loop direction" do
+    px = Bytes[255, 0, 0, 255]
+    expect_raises(Exception, /malformed.*loop direction/) do
+      Flock::Aseprite.parse(AseFixture.build(1, 1, px, tag_dir: 7))
+    end
+  end
+
+  it "raises a clean malformed error on truncated files" do
+    px = Bytes[255, 0, 0, 255]
+    full = AseFixture.build(1, 1, px)
+    expect_raises(Exception, /malformed or truncated.*IndexError/) do
+      Flock::Aseprite.parse(full[0, full.size // 2])
+    end
   end
 end

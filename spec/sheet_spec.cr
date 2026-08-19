@@ -55,4 +55,18 @@ describe "Flock::Aseprite.parse_sheet" do
     doc.frame_count.should eq(2)
     doc.frames[1].x.should eq(16)
   end
+
+  it "clamps out-of-bounds frameTags ranges" do
+    json = JSON_ARRAY.gsub(%("from":0,"to":1), %("from":2,"to":9))
+    doc = Flock::Aseprite.parse_sheet(json)
+    t = doc.tag("walk").not_nil!
+    t.from.should eq(1) # clamped into 0...frame_count (2 frames)
+    t.to.should eq(1)
+  end
+
+  it "raises a clear error when \"meta\" is missing" do
+    expect_raises(Exception, /missing "meta"/) do
+      Flock::Aseprite.parse_sheet(%({"frames": []}))
+    end
+  end
 end

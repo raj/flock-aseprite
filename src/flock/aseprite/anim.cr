@@ -10,12 +10,12 @@ module Flock
       property to : Int32
       property direction : LoopDir
       property index : Int32
-      property forward : Bool   # ping-pong: current sweep direction
-      property timer : Float32  # ms accumulated on the current frame
+      property forward : Bool  # ping-pong: current sweep direction
+      property timer : Float32 # ms accumulated on the current frame
       property speed : Float32
       property playing : Bool
-      property repeat : Int32   # 0 = loop forever
-      property loops : Int32    # completed loops (for `repeat`)
+      property repeat : Int32 # 0 = loop forever
+      property loops : Int32  # completed loops (for `repeat`)
 
       def initialize(@from, @to, @direction, @index, @forward, @timer, @speed, @playing, @repeat, @loops)
       end
@@ -53,9 +53,13 @@ module Flock
         return c if c.from == c.to # single-frame animation
         case c.direction
         when .forward?
-          c.index >= c.to ? c.end_pass(c.from) : begin c.index += 1; c end
+          c.index >= c.to ? c.end_pass(c.from) : begin
+            c.index += 1; c
+          end
         when .reverse?
-          c.index <= c.from ? c.end_pass(c.to) : begin c.index -= 1; c end
+          c.index <= c.from ? c.end_pass(c.to) : begin
+            c.index -= 1; c
+          end
         else # ping-pong (forward- or reverse-starting)
           c.step_pingpong
         end

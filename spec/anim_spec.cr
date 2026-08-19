@@ -14,11 +14,11 @@ end
 describe Flock::Aseprite::Cursor do
   it "starts on the correct frame + sweep direction per loop direction" do
     Cursor.start(0, 3, Dir::Forward).index.should eq(0)
-    Cursor.start(0, 3, Dir::Reverse).index.should eq(3)          # reverse starts at `to`
+    Cursor.start(0, 3, Dir::Reverse).index.should eq(3) # reverse starts at `to`
     pp = Cursor.start(0, 3, Dir::PingPong)
     pp.index.should eq(0); pp.forward.should be_true
     ppr = Cursor.start(0, 3, Dir::PingPongReverse)
-    ppr.index.should eq(3); ppr.forward.should be_false           # reverse-starting ping-pong
+    ppr.index.should eq(3); ppr.forward.should be_false # reverse-starting ping-pong
   end
 
   it "plays forward and loops" do

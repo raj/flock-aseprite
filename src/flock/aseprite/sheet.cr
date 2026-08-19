@@ -44,7 +44,7 @@ module Flock
         STDERR.puts "[flock-aseprite] sheet has trimmed frames; export with Trim disabled for correct placement"
       end
 
-      meta = data["meta"]
+      meta = data["meta"]? || raise "malformed Aseprite JSON sheet: missing \"meta\" object"
       atlas_w = meta["size"]?.try(&.["w"].as_i) || 0
       atlas_h = meta["size"]?.try(&.["h"].as_i) || 0
 
@@ -62,6 +62,7 @@ module Flock
         end
         tags << Tag.new(t["name"].as_s, t["from"].as_i, t["to"].as_i, dir, repeat)
       end
+      tags.map! { |t| clamp_tag(t, frames.size) }
 
       slices = [] of Slice
       meta["slices"]?.try(&.as_a).try &.each do |s|

@@ -165,6 +165,10 @@ module Flock
     MAGIC       = 0xA5E0
     FRAME_MAGIC = 0xF1FA
 
+    # Sanity cap on pixel-buffer allocations (atlas + cels) derived from (possibly corrupt)
+    # headers: 256 MiB. Anything at or above this is treated as malformed instead of OOM-ing.
+    MAX_PIXEL_BYTES = 256 * 1024 * 1024
+
     # Reads and parses a `.aseprite`/`.ase` file into a `Document` (frames composited on the CPU).
     def self.parse_file(path : String) : Document
       parse(File.read(path).to_slice)
@@ -180,15 +184,15 @@ module Flock
       depth = r.word.to_i # bits per pixel: 32 RGBA, 16 grayscale, 8 indexed
       flags = r.dword
       layer_opacity_valid = (flags & 1) != 0
-      r.word              # deprecated speed
-      r.dword; r.dword    # zero, zero
+      r.word           # deprecated speed
+      r.dword; r.dword # zero, zero
       transparent = r.byte.to_i
       r.skip(3)
-      r.word              # number of colors
-      r.byte; r.byte      # pixel width/height
-      r.short; r.short    # grid x/y
-      r.word; r.word      # grid width/height
-      r.skip(84)          # reserved (header is 128 bytes total)
+      r.word           # number of colors
+      r.byte; r.byte   # pixel width/height
+      r.short; r.short # grid x/y
+      r.word; r.word   # grid width/height
+      r.skip(84)       # reserved (header is 128 bytes total)
 
       layers = [] of LayerInfo
       cels = {} of Tuple(Int32, Int32) => Cel
@@ -231,17 +235,25 @@ module Flock
       end
 
       # Composite each frame (bottom-to-top over visible image layers) into the strip atlas.
-      atlas_w = width * num_frames
-      atlas = Bytes.new(atlas_w * height * 4, 0_u8)
+      # Size math runs in Int64 and is bounds-checked: corrupt headers must not overflow
+      # into a negative/huge allocation.
+      atlas_w64 = width.to_i64 * num_frames
+      atlas_bytes = atlas_w64 * height * 4
+      unless atlas_bytes > 0 && atlas_bytes < MAX_PIXEL_BYTES
+        raise "malformed Aseprite: atlas allocation #{atlas_bytes} bytes out of bounds"
+      end
+      atlas_w = atlas_w64.to_i32
+      atlas = Bytes.new(atlas_bytes.to_i32, 0_u8)
       frames = [] of Frame
       num_frames.times do |fi|
         composite(atlas, atlas_w, fi, width, height, layers, cels, depth, palette, transparent)
         frames << Frame.new(fi * width, 0, width, height, durations[fi])
       end
 
+      tags.map! { |t| clamp_tag(t, num_frames) }
       Document.new(width, height, atlas_w, height, frames, tags, slices, atlas_pixels: atlas)
-    rescue ex : IndexError
-      raise "malformed or truncated Aseprite file"
+    rescue ex : IndexError | ArgumentError | Compress::Zlib::Error | KeyError
+      raise "malformed or truncated Aseprite file (#{ex.class}: #{ex.message})"
     end
 
     private def self.read_layer(r : Reader, opacity_valid : Bool) : LayerInfo
@@ -267,16 +279,24 @@ module Flock
       case ctype
       when 0 # raw image
         w = r.word.to_i; h = r.word.to_i
-        Cel.new(layer, x, y, opacity, w, h, r.bytes(w * h * bpp), nil)
+        Cel.new(layer, x, y, opacity, w, h, r.bytes(cel_pixel_bytes(w, h, bpp)), nil)
       when 2 # zlib-compressed image
         w = r.word.to_i; h = r.word.to_i
         comp = r.bytes(chunk_start + csize - r.pos)
-        Cel.new(layer, x, y, opacity, w, h, inflate(comp, w * h * bpp), nil)
+        Cel.new(layer, x, y, opacity, w, h, inflate(comp, cel_pixel_bytes(w, h, bpp)), nil)
       when 1 # linked cel (reuse another frame's cel for this layer)
         Cel.new(layer, x, y, opacity, 0, 0, nil, r.word.to_i)
       else # 3 = compressed tilemap (unsupported), or unknown
         nil
       end
+    end
+
+    # Pixel-buffer byte count for a w×h cel at `bpp` bytes/pixel, computed in Int64 and
+    # bounds-checked: corrupt w/h must not overflow into a negative/huge allocation.
+    private def self.cel_pixel_bytes(w : Int32, h : Int32, bpp : Int32) : Int32
+      n = w.to_i64 * h * bpp
+      raise "malformed Aseprite: cel pixel buffer #{n} bytes out of bounds" unless n > 0 && n < MAX_PIXEL_BYTES
+      n.to_i32
     end
 
     private def self.read_tags(r : Reader, tags : Array(Tag)) : Nil
@@ -285,13 +305,30 @@ module Flock
       n.times do
         from = r.word.to_i
         to = r.word.to_i
-        dir = LoopDir.new(r.byte)
+        dir_byte = r.byte
+        dir = LoopDir.from_value?(dir_byte) ||
+              raise "malformed Aseprite: invalid tag loop direction #{dir_byte} (expected 0..3)"
         repeat = r.word.to_i
-        r.skip(6)     # reserved
-        r.skip(3)     # deprecated tag RGB
-        r.byte        # extra byte
+        r.skip(6) # reserved
+        r.skip(3) # deprecated tag RGB
+        r.byte    # extra byte
         name = r.string
         tags << Tag.new(name, from, to, dir, repeat)
+      end
+    end
+
+    # Clamps a tag's [from, to] into 0...frame_count (files occasionally carry tags pointing
+    # past the last frame, which would index air at render time). Warns when it clamps.
+    private def self.clamp_tag(tag : Tag, frame_count : Int32) : Tag
+      return tag if frame_count <= 0
+      from = tag.from.clamp(0, frame_count - 1)
+      to = tag.to.clamp(0, frame_count - 1)
+      if from != tag.from || to != tag.to
+        STDERR.puts "[flock-aseprite] tag '#{tag.name}' range #{tag.from}..#{tag.to} exceeds " \
+                    "#{frame_count} frames; clamped to #{from}..#{to}"
+        Tag.new(tag.name, from, to, tag.direction, tag.repeat)
+      else
+        tag
       end
     end
 
@@ -332,10 +369,18 @@ module Flock
       Slice.new(name, keys)
     end
 
+    # Inflates zlib cel data, verifying it decompresses to exactly `expected` bytes (a
+    # mismatch means the header's w/h/depth disagree with the payload — malformed).
     private def self.inflate(data : Bytes, expected : Int32) : Bytes
       io = IO::Memory.new(data)
       dst = IO::Memory.new(expected)
       Compress::Zlib::Reader.open(io) { |z| IO.copy(z, dst) }
+      got = dst.size
+      if got < expected
+        raise "malformed Aseprite: zlib cel data truncated (#{got} bytes decompressed, expected #{expected})"
+      elsif got > expected
+        raise "malformed Aseprite: zlib cel data too long (#{got} bytes decompressed, expected #{expected})"
+      end
       dst.to_slice
     end
 
@@ -345,7 +390,7 @@ module Flock
       case depth
       when 32 then {raw[si], raw[si + 1], raw[si + 2], raw[si + 3]}
       when 16 then v = raw[si]; {v, v, v, raw[si + 1]} # grayscale + alpha
-      else # 8-bit indexed
+      else                                             # 8-bit indexed
         idx = raw[si].to_i
         return {0_u8, 0_u8, 0_u8, 0_u8} if idx == transparent || idx >= palette.size
         palette[idx]
