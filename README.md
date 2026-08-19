@@ -18,6 +18,13 @@ Load [Aseprite](https://www.aseprite.org/) pixel-art assets into the
 
 The parsers are headless (no GPU); only the render layer pulls in Flock's GPU stack.
 
+## Prerequisites
+
+Crystal `>= 1.16`. The parsers are headless; the render layer needs Flock's native stack — see the
+[Flock prerequisites](../flock#prerequisites-macos--metal) (`brew install sdl3 sdl3_image sdl3_ttf`,
+`wgpu-native` via `../wgpu-cr`). `SDL3_image` decodes the JSON export's PNG. Resolved by relative
+path, so no `shards install`.
+
 ## Usage
 
 ```crystal
@@ -69,8 +76,13 @@ doc.atlas_pixels           # RGBA8 strip of every composited frame
 - Native parser reads the modern palette chunk (`0x2019`); very old `0x0004`/`0x0011` palettes are
   not read (only affects **indexed** sprites from pre-2015 files).
 
-## Requirements
+## Run & test
 
-Flock and its native stack (wgpu-cr, sdl3-cr) as sibling shards; `SDL3_image` for the JSON
-export's PNG. `shards install` is not needed to build the examples — the neighboring `../flock`
-is required by relative path. Run the demo: `crystal run examples/show_ase.cr`.
+```sh
+crystal spec                       # headless parser tests (.ase binary + JSON export)
+crystal run examples/show_ase.cr   # windowed animation demo
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
