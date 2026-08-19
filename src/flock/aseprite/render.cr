@@ -1,7 +1,7 @@
 require "./ase"
 require "./sheet"
 require "./anim"
-require "../../../../flock/src/flock/gpu"
+require "flock/gpu"
 
 module Flock
   module Aseprite
