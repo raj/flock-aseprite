@@ -19,7 +19,7 @@ module Flock
       data = JSON.parse(json)
 
       # "frames" is an array of entries, or an object keyed by filename (insertion order kept).
-      fj = data["frames"]
+      fj = data["frames"]? || raise "malformed Aseprite JSON sheet: missing \"frames\""
       entries = fj.as_a? || fj.as_h?.try(&.values) || [] of JSON::Any
 
       frames = [] of Frame
@@ -85,6 +85,8 @@ module Flock
 
       Document.new(canvas_w, canvas_h, atlas_w, atlas_h, frames, tags, slices,
         image_path: meta["image"]?.try(&.as_s))
+    rescue ex : JSON::Error | KeyError | TypeCastError
+      raise "malformed Aseprite JSON sheet (#{ex.class}: #{ex.message})"
     end
   end
 end

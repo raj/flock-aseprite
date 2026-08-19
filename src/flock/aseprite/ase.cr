@@ -182,6 +182,9 @@ module Flock
       width = r.word.to_i
       height = r.word.to_i
       depth = r.word.to_i # bits per pixel: 32 RGBA, 16 grayscale, 8 indexed
+      unless depth == 8 || depth == 16 || depth == 32
+        raise "malformed Aseprite: invalid color depth #{depth} (expected 8, 16, or 32)"
+      end
       flags = r.dword
       layer_opacity_valid = (flags & 1) != 0
       r.word           # deprecated speed
@@ -204,6 +207,7 @@ module Flock
       num_frames.times do |fi|
         frame_start = r.pos
         frame_bytes = r.dword.to_i
+        raise "malformed Aseprite: frame size #{frame_bytes} < 16" if frame_bytes < 16 # 16-byte frame header
         raise "bad frame magic" unless r.word.to_i == FRAME_MAGIC
         old_chunks = r.word.to_i
         dur = r.word.to_i
@@ -279,7 +283,12 @@ module Flock
       case ctype
       when 0 # raw image
         w = r.word.to_i; h = r.word.to_i
-        Cel.new(layer, x, y, opacity, w, h, r.bytes(cel_pixel_bytes(w, h, bpp)), nil)
+        n = cel_pixel_bytes(w, h, bpp)
+        avail = chunk_start + csize - r.pos # bytes left in this chunk for the raw pixel payload
+        unless n == avail
+          raise "malformed Aseprite: raw cel pixel count #{n} does not match chunk payload #{avail}"
+        end
+        Cel.new(layer, x, y, opacity, w, h, r.bytes(n), nil)
       when 2 # zlib-compressed image
         w = r.word.to_i; h = r.word.to_i
         comp = r.bytes(chunk_start + csize - r.pos)
@@ -399,7 +408,9 @@ module Flock
 
     # Alpha-composites (Normal blend, src-over) every visible image layer's cel for `fi` into
     # the atlas column starting at `fi * width`. Blend modes other than Normal are treated as
-    # Normal, and group visibility is not propagated to children (documented limitations).
+    # Normal, group visibility is not propagated to children, and per-cel z-index is unsupported
+    # (the 2 z-index bytes are skipped in read_cel; cels composite strictly by layer order) —
+    # documented limitations.
     private def self.composite(atlas : Bytes, atlas_w : Int32, fi : Int32, width : Int32, height : Int32,
                                layers : Array(LayerInfo), cels : Hash(Tuple(Int32, Int32), Cel),
                                depth : Int32, palette : Array(Tuple(UInt8, UInt8, UInt8, UInt8)),

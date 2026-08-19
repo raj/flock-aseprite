@@ -50,7 +50,16 @@ module Flock
       # When `repeat` completes, playback stops holding the last displayed (endpoint) frame.
       def advance : Cursor
         c = self
-        return c if c.from == c.to # single-frame animation
+        if c.from == c.to
+          # Single-frame animation: it holds the one frame, but a finite `repeat` still has to
+          # end. Count one loop per advance so a 1-frame clip with repeat>0 eventually stops.
+          return c unless c.playing
+          if c.repeat > 0
+            c.loops += 1
+            c.playing = false if c.loops >= c.repeat
+          end
+          return c
+        end
         case c.direction
         when .forward?
           c.index >= c.to ? c.end_pass(c.from) : begin

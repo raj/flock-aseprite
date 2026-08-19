@@ -69,4 +69,17 @@ describe "Flock::Aseprite.parse_sheet" do
       Flock::Aseprite.parse_sheet(%({"frames": []}))
     end
   end
+
+  it "raises a clean malformed error when \"frames\" is missing" do
+    expect_raises(Exception, /malformed Aseprite JSON sheet.*missing "frames"/) do
+      Flock::Aseprite.parse_sheet(%({"meta": {}}))
+    end
+  end
+
+  it "raises a clean malformed error when a frame is missing \"x\"" do
+    json = JSON_ARRAY.gsub(%("x":0,"y":0,"w":16,"h":24), %("y":0,"w":16,"h":24))
+    expect_raises(Exception, /malformed Aseprite JSON sheet/) do
+      Flock::Aseprite.parse_sheet(json)
+    end
+  end
 end

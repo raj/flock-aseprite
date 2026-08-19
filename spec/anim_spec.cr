@@ -41,6 +41,23 @@ describe Flock::Aseprite::Cursor do
     indices(Cursor.start(4, 4, Dir::Forward), 3).should eq([4, 4, 4, 4])
   end
 
+  it "stops a single-frame animation after a finite repeat, holding its frame" do
+    c = Cursor.start(4, 4, Dir::Forward, repeat: 2)
+    c = c.advance
+    c.playing.should be_true # first pass done, one more to go
+    c.index.should eq(4)
+    c = c.advance
+    c.playing.should be_false # finite repeat exhausted
+    c.index.should eq(4)
+  end
+
+  it "stops a single-frame animation via tick with a finite repeat" do
+    c = Cursor.start(4, 4, Dir::Forward, repeat: 1)
+    c = c.tick(100.0f32, [100]) # one frame's worth of time -> one loop -> stops
+    c.playing.should be_false
+    c.index.should eq(4)
+  end
+
   it "stops after `repeat` passes, holding the last frame" do
     c = Cursor.start(0, 2, Dir::Forward, repeat: 1)
     indices(c, 3).should eq([0, 1, 2, 2]) # plays 0,1,2 then freezes on the last frame (2), not 0

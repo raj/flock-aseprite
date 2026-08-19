@@ -57,6 +57,20 @@ describe Flock::Aseprite do
     end
   end
 
+  it "raises a clean malformed error when a raw cel's pixel count disagrees with its chunk" do
+    # Cel header declares a 2x2 RGBA cel (16 pixel bytes) but only 8 bytes of payload follow.
+    expect_raises(Exception, /raw cel pixel count/) do
+      Flock::Aseprite.parse(AseFixture.build(2, 2, Bytes.new(8, 0_u8)))
+    end
+  end
+
+  it "raises a clean malformed error on an invalid color depth" do
+    px = Bytes[255, 0, 0, 255]
+    expect_raises(Exception, /invalid color depth 24/) do
+      Flock::Aseprite.parse(AseFixture.build(1, 1, px, depth: 24))
+    end
+  end
+
   it "raises a clean malformed error on truncated files" do
     px = Bytes[255, 0, 0, 255]
     full = AseFixture.build(1, 1, px)

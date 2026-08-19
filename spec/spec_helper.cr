@@ -34,7 +34,7 @@ module AseFixture
   # A one-frame RGBA document: `width`×`height`, one visible layer, a raw cel with `pixels`
   # (width*height*4 RGBA bytes), and one tag "walk" (configurable from/to/direction).
   def build(width : Int32, height : Int32, pixels : Bytes, *,
-            tag_from : Int32 = 0, tag_to : Int32 = 0, tag_dir : Int32 = 0) : Bytes
+            tag_from : Int32 = 0, tag_to : Int32 = 0, tag_dir : Int32 = 0, depth : Int32 = 32) : Bytes
     layer = chunk(0x2004) do |io|
       le16(io, 1)              # flags: visible
       le16(io, 0)              # type: normal image
@@ -91,7 +91,7 @@ module AseFixture
     le16(hdr, 1)                      # frames
     le16(hdr, width)
     le16(hdr, height)
-    le16(hdr, 32)  # color depth: RGBA
+    le16(hdr, depth) # color depth (bits per pixel)
     le32(hdr, 1)   # flags: layer opacity valid
     le16(hdr, 100) # speed
     le32(hdr, 0); le32(hdr, 0)
