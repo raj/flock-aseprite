@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  spec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: latest
+      # Pull Flock into lib/ (headless specs only touch its native-free core); skip the
+      # postinstall so the unused wgpu-native binary is not downloaded.
+      - name: Install dependencies
+        run: shards install --skip-postinstall
+      - name: Run specs
+        run: crystal spec

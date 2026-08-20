@@ -1,5 +1,11 @@
 # flock-aseprite
 
+[![build](https://img.shields.io/github/actions/workflow/status/raj/flock-aseprite/ci.yml?branch=main&label=build)](https://github.com/raj/flock-aseprite/actions/workflows/ci.yml)
+[![tests](https://img.shields.io/github/actions/workflow/status/raj/flock-aseprite/ci.yml?branch=main&label=tests)](https://github.com/raj/flock-aseprite/actions/workflows/ci.yml)
+[![coverage](https://coveralls.io/repos/github/raj/flock-aseprite/badge.svg?branch=main)](https://coveralls.io/github/raj/flock-aseprite?branch=main)
+[![version](https://img.shields.io/github/v/tag/raj/flock-aseprite?label=version&color=blue)](https://github.com/raj/flock-aseprite/tags)
+[![license](https://img.shields.io/github/license/raj/flock-aseprite?color=blue)](LICENSE)
+
 Load [Aseprite](https://www.aseprite.org/) pixel-art assets into the
 [Flock](../flock) ECS engine — both the **native `.aseprite`/`.ase`** binary and the
 **JSON + PNG sprite-sheet export**.
