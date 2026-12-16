@@ -82,4 +82,11 @@ describe "Flock::Aseprite.parse_sheet" do
       Flock::Aseprite.parse_sheet(json)
     end
   end
+
+  it "reports any other malformed content as such" do
+    {"[]", %({"frames": [1], "meta": {}}), %({"frames": [], "meta": {}}),
+     %({"frames": [{"frame": {"x": 99999999999, "y": 0, "w": 1, "h": 1}}], "meta": {}})}.each do |json|
+      expect_raises(Exception, /malformed Aseprite JSON sheet/) { Flock::Aseprite.parse_sheet(json) }
+    end
+  end
 end

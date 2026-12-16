@@ -6,7 +6,8 @@ module Flock
     # Parses the Aseprite JSON spritesheet export (File ▸ Export Sprite Sheet ▸ "JSON Data",
     # either the Array or Hash "frames" layout). Frames become regions into the exported PNG
     # atlas rather than composited pixels; `Document#image_path` points at that PNG. Still pure
-    # Crystal / headless — the render layer loads the PNG.
+    # Crystal / headless — the render layer loads the PNG. The image path is trusted: it may be
+    # absolute or leave the JSON's directory.
     def self.parse_sheet_file(json_path : String) : Document
       doc = parse_sheet(File.read(json_path))
       if img = doc.image_path
@@ -15,7 +16,16 @@ module Flock
       doc
     end
 
+    # Raises an exception starting with "malformed Aseprite JSON sheet" on invalid input.
     def self.parse_sheet(json : String) : Document
+      parse_sheet_json(json)
+    rescue ex
+      raise ex if ex.message.try(&.starts_with?("malformed Aseprite JSON sheet"))
+      # JSON::Any raises assorted types, plain Exception included.
+      raise Exception.new("malformed Aseprite JSON sheet (#{ex.class}: #{ex.message})", ex)
+    end
+
+    private def self.parse_sheet_json(json : String) : Document
       data = JSON.parse(json)
 
       # "frames" is an array of entries, or an object keyed by filename (insertion order kept).
@@ -45,6 +55,7 @@ module Flock
       end
 
       meta = data["meta"]? || raise "malformed Aseprite JSON sheet: missing \"meta\" object"
+      raise "malformed Aseprite JSON sheet: no frames" if frames.empty?
       atlas_w = meta["size"]?.try(&.["w"].as_i) || 0
       atlas_h = meta["size"]?.try(&.["h"].as_i) || 0
 
@@ -85,8 +96,6 @@ module Flock
 
       Document.new(canvas_w, canvas_h, atlas_w, atlas_h, frames, tags, slices,
         image_path: meta["image"]?.try(&.as_s))
-    rescue ex : JSON::Error | KeyError | TypeCastError
-      raise "malformed Aseprite JSON sheet (#{ex.class}: #{ex.message})"
     end
   end
 end

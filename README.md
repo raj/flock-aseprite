@@ -15,12 +15,13 @@ Load [Aseprite](https://www.aseprite.org/) pixel-art assets into the
 - **Native `.aseprite` parser** (pure Crystal): reads the binary format and composites every
   frame on the CPU — layers, raw and zlib-compressed cels, RGBA / grayscale / indexed color,
   linked cels, per-layer and per-cel opacity (Normal blend, src-over), the palette, animation
-  **tags** (loop direction + repeat) and **slices** (pivot + 9-slice). Frames are packed into a
-  single strip atlas.
+  **tags** (loop direction + repeat) and **slices** (pivot + 9-slice). Frames are packed into one
+  atlas: a single row, or several when they exceed 8192 px.
 - **JSON export parser** (pure Crystal): reads `File ▸ Export Sprite Sheet ▸ JSON Data` (Array or
   Hash layout) — frame regions, durations, `frameTags`, slices — pointing at the exported PNG.
 - **Animation layer** (Flock): an `AsepriteAnimation` component + `AsepritePlugin` play tags each
-  frame (forward / reverse / ping-pong, finite `repeat`) by driving a `Sprite`'s atlas UVs.
+  frame (forward / reverse / ping-pong, finite `repeat` — a ping-pong counts each direction, as in
+  Aseprite) by driving a `Sprite`'s atlas UVs.
 
 The parsers are headless (no GPU); only the render layer pulls in Flock's GPU stack.
 
@@ -28,8 +29,8 @@ The parsers are headless (no GPU); only the render layer pulls in Flock's GPU st
 
 Crystal `>= 1.16`. The parsers are headless; the render layer needs Flock's native stack — see the
 [Flock prerequisites](../flock#prerequisites-macos--metal) (`brew install sdl3 sdl3_image sdl3_ttf`,
-`wgpu-native` via `../wgpu-cr`). `SDL3_image` decodes the JSON export's PNG. Resolved by relative
-path, so no `shards install`.
+`wgpu-native` via `../wgpu-cr`). `SDL3_image` decodes the JSON export's PNG. Run `shards install`
+first: it fetches Flock into `lib/`.
 
 ## Usage
 
@@ -64,7 +65,7 @@ doc = Flock::Aseprite.parse_file("hero.aseprite")
 doc.frame_count            # => 8
 doc.tag("walk")            # => Tag(from: 0, to: 3, direction: Forward, ...)
 doc.slice("hitbox").keys   # => [SliceKey(x,y,w,h, pivot, 9-slice center), ...]
-doc.atlas_pixels           # RGBA8 strip of every composited frame
+doc.atlas_pixels           # RGBA8 atlas of every composited frame (see doc.frames)
 ```
 
 ## Limitations
@@ -79,8 +80,10 @@ doc.atlas_pixels           # RGBA8 strip of every composited frame
 - Blend modes other than **Normal** are treated as Normal (covers most pixel art).
 - **Group-layer visibility** is not propagated to children (individual layer visibility is honored).
 - **Tilemap layers** (cel type 3) are skipped.
-- Native parser reads the modern palette chunk (`0x2019`); very old `0x0004`/`0x0011` palettes are
-  not read (only affects **indexed** sprites from pre-2015 files).
+- One palette per file: if an **indexed** sprite changes its palette between frames, the last one is
+  used throughout.
+- **Trusted input:** the JSON export's `image` path is used as is (absolute or `../` included). Only
+  load sheets you trust.
 
 ## Run & test
 
