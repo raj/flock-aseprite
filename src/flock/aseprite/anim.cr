@@ -15,7 +15,7 @@ module Flock
       property speed : Float32
       property playing : Bool
       property repeat : Int32 # 0 = loop forever
-      property loops : Int32  # completed loops (for `repeat`)
+      property loops : Int32  # completed loops (for `repeat`); a ping-pong counts each direction
 
       def initialize(@from, @to, @direction, @index, @forward, @timer, @speed, @playing, @repeat, @loops)
       end
@@ -89,38 +89,21 @@ module Flock
         c
       end
 
+      # Ping-pong (forward- or reverse-starting): each sweep in ONE direction counts as a loop,
+      # as Aseprite defines `repeat` (1 = plays one way only, 2 = there and back).
       protected def step_pingpong : Cursor
         c = self
-        completes_at_from = c.direction.ping_pong? # PingPong completes back at `from`; reverse at `to`
-        if c.forward
-          if c.index >= c.to
-            return c.pingpong_end(false) unless completes_at_from
-            c.forward = false; c.index -= 1
-          else
-            c.index += 1
+        if c.forward ? c.index >= c.to : c.index <= c.from
+          if c.repeat > 0
+            c.loops += 1
+            if c.loops >= c.repeat
+              c.playing = false
+              return c # hold the endpoint frame
+            end
           end
-        else
-          if c.index <= c.from
-            return c.pingpong_end(true) if completes_at_from
-            c.forward = true; c.index += 1
-          else
-            c.index -= 1
-          end
+          c.forward = !c.forward
         end
-        c
-      end
-
-      protected def pingpong_end(next_forward : Bool) : Cursor
-        c = self
-        if c.repeat > 0
-          c.loops += 1
-          if c.loops >= c.repeat
-            c.playing = false
-            return c # hold the endpoint frame
-          end
-        end
-        c.forward = next_forward
-        c.index += next_forward ? 1 : -1
+        c.index += c.forward ? 1 : -1
         c
       end
 

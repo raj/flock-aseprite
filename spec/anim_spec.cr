@@ -66,12 +66,18 @@ describe Flock::Aseprite::Cursor do
     c.index.should eq(2)
   end
 
-  it "counts a full ping-pong cycle as one repeat and holds the start frame" do
+  it "counts each ping-pong direction as one repeat, as Aseprite does" do
+    stop = ->(dir : Dir, repeat : Int32) { indices(Cursor.start(0, 2, dir, repeat: repeat), 7) }
+    stop.call(Dir::PingPong, 1).should eq([0, 1, 2, 2, 2, 2, 2, 2]) # one way only
+    stop.call(Dir::PingPong, 2).should eq([0, 1, 2, 1, 0, 0, 0, 0]) # there and back
+    stop.call(Dir::PingPong, 3).should eq([0, 1, 2, 1, 0, 1, 2, 2])
+    stop.call(Dir::PingPongReverse, 1).should eq([2, 1, 0, 0, 0, 0, 0, 0])
+    stop.call(Dir::PingPongReverse, 2).should eq([2, 1, 0, 1, 2, 2, 2, 2])
+
     c = Cursor.start(0, 2, Dir::PingPong, repeat: 1)
-    # one full cycle 0->2->0, then stop holding 0
-    5.times { c = c.advance }
-    c.playing.should be_false
-    c.index.should eq(0)
+    2.times { c = c.advance }
+    c.playing.should be_true # the endpoint is displayed for its whole duration
+    c.advance.playing.should be_false
   end
 
   it "advances by elapsed time using per-frame durations" do
