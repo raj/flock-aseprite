@@ -379,16 +379,15 @@ module Flock
     # skipping some entries first. Always opaque.
     private def self.read_old_palette(r : Reader, palette : Array(Tuple(UInt8, UInt8, UInt8, UInt8)), *,
                                       six_bits : Bool) : Nil
-      i = 0
+      first = 0
       r.word.times do
-        i += r.byte
+        first += r.byte # relative to the previous packet's START, like Aseprite's own reader
         count = r.byte.to_i
         count = 256 if count == 0
-        count.times do
+        (first...first + count).each do |i|
           rgb = {r.byte, r.byte, r.byte}
           rgb = rgb.map { |c| (c << 2) | (c >> 4) } if six_bits
           palette[i] = {rgb[0], rgb[1], rgb[2], 255_u8} if i < palette.size
-          i += 1
         end
       end
     end

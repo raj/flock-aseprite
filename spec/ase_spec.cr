@@ -98,7 +98,7 @@ describe Flock::Aseprite do
     end
 
     it "honours packet skips and 6-bit 0x0011 entries" do
-      old = AseFixture.chunk(0x0011) { |io| io.write(Bytes[2, 0, 0, 1, 0, 0, 0, 0, 1, 63, 32, 0]) } # 2 packets
+      old = AseFixture.chunk(0x0011) { |io| io.write(Bytes[2, 0, 0, 1, 0, 0, 0, 1, 1, 63, 32, 0]) } # 2 packets
       parse.call([old], 1)[4, 4].should eq(Bytes[255, 130, 0, 255])
     end
 
