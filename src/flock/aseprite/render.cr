@@ -81,6 +81,10 @@ module Flock
     # Nearest-filtered atlas texture (crisp pixel art).
     def self.load(gpu : GpuContext, path : String) : AsepriteClip
       doc = parse_file(path)
+      if doc.atlas_width > MAX_ATLAS_SIZE || doc.atlas_height > MAX_ATLAS_SIZE
+        raise "#{path}: the #{doc.frame_count} frames of #{doc.width}x#{doc.height} don't fit in a " \
+              "#{MAX_ATLAS_SIZE}x#{MAX_ATLAS_SIZE} texture"
+      end
       tex = Texture.from_pixels(gpu, doc.atlas_width, doc.atlas_height, doc.atlas_pixels.not_nil!,
         filter: SamplerFilter::Nearest, mipmaps: false)
       AsepriteClip.new(tex, doc)

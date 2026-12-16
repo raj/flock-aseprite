@@ -66,7 +66,8 @@ module Flock
     end
 
     # A parsed Aseprite document. The native parser composites every frame and packs them
-    # left-to-right into `atlas_pixels` (one RGBA8 image, `atlas_width`×`atlas_height`). The
+    # left-to-right into `atlas_pixels` (one RGBA8 image, `atlas_width`×`atlas_height`), in a
+    # single row as long as it fits in MAX_ATLAS_SIZE, else in several (see `Frame#y`). The
     # JSON-export parser leaves `atlas_pixels` nil and sets `image_path` to the PNG atlas.
     class Document
       getter width : Int32  # per-frame canvas width
@@ -143,8 +144,10 @@ module Flock
       getter type : Int32 # 0 = normal image, 1 = group, 2 = tilemap
       getter opacity : Int32
       getter name : String
+      getter background : Bool # the Background layer: opaque, has no transparent color index
+      getter reference : Bool  # a tracing aid: shown in the editor, never part of the sprite
 
-      def initialize(@visible, @type, @opacity, @name)
+      def initialize(@visible, @type, @opacity, @name, @background = false, @reference = false)
       end
     end
 
@@ -168,6 +171,10 @@ module Flock
     # Sanity cap on pixel-buffer allocations (atlas + cels) derived from (possibly corrupt)
     # headers: 256 MiB. Anything at or above this is treated as malformed instead of OOM-ing.
     MAX_PIXEL_BYTES = 256 * 1024 * 1024
+
+    # Largest atlas side the frames are packed into: the texture size every WebGPU device
+    # supports by default.
+    MAX_ATLAS_SIZE = 8192
 
     # Reads and parses a `.aseprite`/`.ase` file into a `Document` (frames composited on the CPU).
     def self.parse_file(path : String) : Document
@@ -202,6 +209,7 @@ module Flock
       tags = [] of Tag
       slices = [] of Slice
       palette = Array(Tuple(UInt8, UInt8, UInt8, UInt8)).new(256) { {0_u8, 0_u8, 0_u8, 0_u8} }
+      modern_palette = false
       durations = Array(Int32).new(num_frames, 100)
 
       num_frames.times do |fi|
@@ -228,35 +236,47 @@ module Flock
               cels[{fi, cel.layer}] = cel
             end
           when 0x2018 then read_tags(r, tags)
-          when 0x2019 then read_palette(r, palette)
+          when 0x2019
+            modern_palette = true
+            read_palette(r, palette)
+          when 0x0004, 0x0011
+            # The compact RGB palette. NOT only in old files: Aseprite >= 1.3.5 writes 0x0004
+            # alone whenever the palette has no alpha. Ignored next to a 0x2019 chunk.
+            read_old_palette(r, palette, six_bits: ctype == 0x0011) unless modern_palette
           when 0x2022 then slices << read_slice(r)
           else
-            # color profile / user data / tileset / old palette / etc. — skipped
+            # color profile / user data / tileset / etc. — skipped
           end
           r.pos = chunk_start + csize # jump past the chunk regardless of what we read
         end
         r.pos = frame_start + frame_bytes
       end
 
-      # Composite each frame (bottom-to-top over visible image layers) into the strip atlas.
+      # Composite each frame (bottom-to-top over visible image layers) into the atlas: one row
+      # if the frames fit in MAX_ATLAS_SIZE, else as many as needed.
       # Size math runs in Int64 and is bounds-checked: corrupt headers must not overflow
       # into a negative/huge allocation.
-      atlas_w64 = width.to_i64 * num_frames
-      atlas_bytes = atlas_w64 * height * 4
-      unless atlas_bytes > 0 && atlas_bytes < MAX_PIXEL_BYTES
+      columns = width > 0 ? (MAX_ATLAS_SIZE // width).clamp(1, Math.max(1, num_frames)) : 1
+      rows = (num_frames + columns - 1) // columns
+      atlas_w64 = width.to_i64 * columns
+      atlas_h64 = height.to_i64 * rows
+      atlas_bytes = atlas_w64 * atlas_h64 * 4
+      unless atlas_bytes > 0 && atlas_bytes <= MAX_PIXEL_BYTES
         raise "malformed Aseprite: atlas allocation #{atlas_bytes} bytes out of bounds"
       end
       atlas_w = atlas_w64.to_i32
       atlas = Bytes.new(atlas_bytes.to_i32, 0_u8)
       frames = [] of Frame
       num_frames.times do |fi|
-        composite(atlas, atlas_w, fi, width, height, layers, cels, depth, palette, transparent)
-        frames << Frame.new(fi * width, 0, width, height, durations[fi])
+        fx = (fi % columns) * width
+        fy = (fi // columns) * height
+        composite(atlas, atlas_w, fx, fy, fi, width, height, layers, cels, depth, palette, transparent)
+        frames << Frame.new(fx, fy, width, height, durations[fi])
       end
 
       tags.map! { |t| clamp_tag(t, num_frames) }
-      Document.new(width, height, atlas_w, height, frames, tags, slices, atlas_pixels: atlas)
-    rescue ex : IndexError | ArgumentError | Compress::Zlib::Error | KeyError
+      Document.new(width, height, atlas_w, atlas_h64.to_i32, frames, tags, slices, atlas_pixels: atlas)
+    rescue ex : IndexError | ArgumentError | OverflowError | KeyError | IO::Error | Compress::Zlib::Error | Compress::Deflate::Error
       raise "malformed or truncated Aseprite file (#{ex.class}: #{ex.message})"
     end
 
@@ -269,7 +289,8 @@ module Flock
       opacity = r.byte.to_i
       r.skip(3)
       name = r.string
-      LayerInfo.new((flags & 1) != 0, type, opacity_valid ? opacity : 255, name)
+      LayerInfo.new((flags & 1) != 0, type, opacity_valid ? opacity : 255, name,
+        background: (flags & 8) != 0, reference: (flags & 64) != 0)
     end
 
     private def self.read_cel(r : Reader, chunk_start : Int32, csize : Int32, depth : Int32) : Cel?
@@ -354,6 +375,24 @@ module Flock
       end
     end
 
+    # Old palette chunks: packets of RGB entries (0..255, or 0..63 when `six_bits`), each
+    # skipping some entries first. Always opaque.
+    private def self.read_old_palette(r : Reader, palette : Array(Tuple(UInt8, UInt8, UInt8, UInt8)), *,
+                                      six_bits : Bool) : Nil
+      i = 0
+      r.word.times do
+        i += r.byte
+        count = r.byte.to_i
+        count = 256 if count == 0
+        count.times do
+          rgb = {r.byte, r.byte, r.byte}
+          rgb = rgb.map { |c| (c << 2) | (c >> 4) } if six_bits
+          palette[i] = {rgb[0], rgb[1], rgb[2], 255_u8} if i < palette.size
+          i += 1
+        end
+      end
+    end
+
     private def self.read_slice(r : Reader) : Slice
       nkeys = r.dword.to_i
       flags = r.dword
@@ -361,7 +400,7 @@ module Flock
       name = r.string
       has9 = (flags & 1) != 0
       pivot = (flags & 2) != 0
-      keys = Array(SliceKey).new(nkeys)
+      keys = [] of SliceKey # not pre-sized: nkeys is untrusted (reading runs out of bytes first)
       nkeys.times do
         frame = r.dword.to_i
         x = r.long; y = r.long; w = r.dword.to_i; h = r.dword.to_i
@@ -379,21 +418,23 @@ module Flock
     end
 
     # Inflates zlib cel data, verifying it decompresses to exactly `expected` bytes (a
-    # mismatch means the header's w/h/depth disagree with the payload — malformed).
+    # mismatch means the header's w/h/depth disagree with the payload — malformed). Stops one
+    # byte past `expected`, so a tiny payload can't inflate without bound.
     private def self.inflate(data : Bytes, expected : Int32) : Bytes
       io = IO::Memory.new(data)
       dst = IO::Memory.new(expected)
-      Compress::Zlib::Reader.open(io) { |z| IO.copy(z, dst) }
+      Compress::Zlib::Reader.open(io) { |z| IO.copy(z, dst, expected.to_i64 + 1) }
       got = dst.size
       if got < expected
         raise "malformed Aseprite: zlib cel data truncated (#{got} bytes decompressed, expected #{expected})"
       elsif got > expected
-        raise "malformed Aseprite: zlib cel data too long (#{got} bytes decompressed, expected #{expected})"
+        raise "malformed Aseprite: zlib cel data too long (more than the expected #{expected} bytes)"
       end
       dst.to_slice
     end
 
-    # Decodes the source pixel at byte offset `si` to straight RGBA (0..255).
+    # Decodes the source pixel at byte offset `si` to straight RGBA (0..255). `transparent` is
+    # the palette index standing for "no pixel", -1 for none.
     private def self.decode(raw : Bytes, si : Int32, depth : Int32,
                             palette : Array(Tuple(UInt8, UInt8, UInt8, UInt8)), transparent : Int32)
       case depth
@@ -406,30 +447,37 @@ module Flock
       end
     end
 
+    # Links normally point straight at a real cel; the cap only stops a malformed cycle.
+    private MAX_LINKS = 16
+
     # Alpha-composites (Normal blend, src-over) every visible image layer's cel for `fi` into
-    # the atlas column starting at `fi * width`. Blend modes other than Normal are treated as
+    # the atlas cell whose top-left is (base_x, base_y). Blend modes other than Normal are treated as
     # Normal, group visibility is not propagated to children, and per-cel z-index is unsupported
     # (the 2 z-index bytes are skipped in read_cel; cels composite strictly by layer order) —
     # documented limitations.
-    private def self.composite(atlas : Bytes, atlas_w : Int32, fi : Int32, width : Int32, height : Int32,
+    private def self.composite(atlas : Bytes, atlas_w : Int32, base_x : Int32, base_y : Int32,
+                               fi : Int32, width : Int32, height : Int32,
                                layers : Array(LayerInfo), cels : Hash(Tuple(Int32, Int32), Cel),
                                depth : Int32, palette : Array(Tuple(UInt8, UInt8, UInt8, UInt8)),
                                transparent : Int32) : Nil
-      base_x = fi * width
       layers.each_with_index do |layer, li|
         next unless layer.visible
         next unless layer.type == 0 # only image layers composite
+        next if layer.reference
         cel = cels[{fi, li}]?
         next unless cel
-        if link = cel.link
+        hops = 0
+        while (link = cel.try(&.link)) && (hops += 1) <= MAX_LINKS
           cel = cels[{link, li}]? # linked cels reuse another frame's pixels
-          next unless cel
         end
+        next unless cel
         raw = cel.raw
         next unless raw
         bpp = depth // 8
         layer_a = layer.opacity.to_f32 / 255.0f32 # already gated by the header flag in read_layer
         cel_a = cel.opacity.to_f32 / 255.0f32
+        # On the Background layer every index is a color.
+        layer_transparent = layer.background ? -1 : transparent
 
         cel.h.times do |cy|
           dy = cel.y + cy
@@ -437,11 +485,11 @@ module Flock
           cel.w.times do |cx|
             dx = cel.x + cx
             next if dx < 0 || dx >= width
-            sr, sg, sb, sa = decode(raw, (cy * cel.w + cx) * bpp, depth, palette, transparent)
+            sr, sg, sb, sa = decode(raw, (cy * cel.w + cx) * bpp, depth, palette, layer_transparent)
             next if sa == 0
             src_a = (sa.to_f32 / 255.0f32) * cel_a * layer_a
             next if src_a <= 0.0f32
-            over(atlas, ((dy * atlas_w) + (base_x + dx)) * 4, sr, sg, sb, src_a)
+            over(atlas, (((base_y + dy) * atlas_w) + (base_x + dx)) * 4, sr, sg, sb, src_a)
           end
         end
       end

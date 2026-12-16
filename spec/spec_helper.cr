@@ -92,8 +92,8 @@ module AseFixture
     le16(hdr, width)
     le16(hdr, height)
     le16(hdr, depth) # color depth (bits per pixel)
-    le32(hdr, 1)   # flags: layer opacity valid
-    le16(hdr, 100) # speed
+    le32(hdr, 1)     # flags: layer opacity valid
+    le16(hdr, 100)   # speed
     le32(hdr, 0); le32(hdr, 0)
     hdr.write_byte(0_u8) # transparent index
     3.times { hdr.write_byte(0_u8) }
@@ -104,5 +104,62 @@ module AseFixture
     84.times { hdr.write_byte(0_u8) }          # reserved
     hdr.write(frame_bytes)
     hdr.to_slice
+  end
+
+  # --- Free-form documents: `file` assembles frames made of these chunks.
+
+  def layer_chunk(flags : Int32 = 1) : Bytes
+    chunk(0x2004) do |io|
+      le16(io, flags)
+      5.times { le16(io, 0) } # type, child level, default w/h, blend
+      io.write_byte(255_u8)   # opacity
+      io.write(Bytes.new(3))
+      ase_string(io, "L")
+    end
+  end
+
+  # `type` 0: raw `pixels`; 2: `pixels` is already a zlib stream.
+  def cel_chunk(width : Int32, height : Int32, pixels : Bytes, type : Int32 = 0, layer : Int32 = 0) : Bytes
+    chunk(0x2005) do |io|
+      le16(io, layer); le16(io, 0); le16(io, 0)
+      io.write_byte(255_u8)
+      le16(io, type)
+      io.write(Bytes.new(7))
+      le16(io, width); le16(io, height)
+      io.write(pixels)
+    end
+  end
+
+  def link_chunk(frame : Int32) : Bytes
+    chunk(0x2005) do |io|
+      le16(io, 0); le16(io, 0); le16(io, 0)
+      io.write_byte(255_u8)
+      le16(io, 1)
+      io.write(Bytes.new(7))
+      le16(io, frame)
+    end
+  end
+
+  def frame(chunks : Array(Bytes)) : Bytes
+    io = IO::Memory.new
+    le32(io, 16 + chunks.sum(&.size))
+    le16(io, 0xF1FA)
+    le16(io, chunks.size); le16(io, 100); le16(io, 0)
+    le32(io, chunks.size)
+    chunks.each { |c| io.write(c) }
+    io.to_slice
+  end
+
+  def file(width : Int32, height : Int32, depth : Int32, frames : Array(Bytes), transparent : Int32 = 0) : Bytes
+    io = IO::Memory.new
+    le32(io, 128 + frames.sum(&.size))
+    le16(io, 0xA5E0)
+    le16(io, frames.size); le16(io, width); le16(io, height); le16(io, depth)
+    le32(io, 1) # layer opacity valid
+    le16(io, 100); le32(io, 0); le32(io, 0)
+    io.write_byte(transparent.to_u8)
+    io.write(Bytes.new(128 - io.size))
+    frames.each { |f| io.write(f) }
+    io.to_slice
   end
 end
